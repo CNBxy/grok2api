@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	accountdomain "github.com/chenyme/grok2api/backend/internal/domain/account"
 	"github.com/chenyme/grok2api/backend/internal/infra/provider"
 	"github.com/chenyme/grok2api/backend/internal/infra/security"
+	"github.com/chenyme/grok2api/backend/internal/pkg/batch"
 )
 
 type dashboardQuotaRepository interface {
@@ -181,7 +184,68 @@ func (s *Service) filterUnsyncedDashboardQuotaIDs(ctx context.Context, value acc
 	return result, nil
 }
 
-func (s *Service) RefreshDashboardQuotas(ctx context.Context, value accountdomain.Provider, ids []uint64, all bool, onlyUnsynced bool, progress BatchProgressObserver) (int, int, error) {
+var errDashboardQuotaSkipped = errors.New("dashboard quota sync skipped after egress block")
+
+func (s *Service) runDashboardQuotaBatch(ctx context.Context, operation string, value accountdomain.Provider, ids []uint64, progress BatchProgressObserver) (int, int, int, error) {
+	if progress != nil {
+		if err := progress(0, len(ids)); err != nil {
+			return 0, 0, 0, err
+		}
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var blocked atomic.Bool
+	var blockedLogged atomic.Bool
+	var succeededCount, failedCount, skippedCount atomic.Int64
+	var progressMu sync.Mutex
+	var progressErr error
+	completed := 0
+	summary, batchErr := batch.ForEachObserved(runCtx, ids, batch.Options{Workers: s.syncPool.Limit(), Pool: s.syncPool}, func(workCtx context.Context, id uint64) (struct{}, error) {
+		if blocked.Load() {
+			return struct{}{}, errDashboardQuotaSkipped
+		}
+		err := s.RefreshDashboardQuota(workCtx, id)
+		if err != nil && errors.Is(err, provider.ErrEgressBlocked) {
+			blocked.Store(true)
+			if blockedLogged.CompareAndSwap(false, true) {
+				s.logger.Warn("dashboard_quota_batch_egress_blocked", "operation", operation, "provider", string(value), "retry_after", provider.ErrorRetryAfter(err), "error", err)
+			}
+		}
+		return struct{}{}, err
+	}, func(_ int, result batch.Result[struct{}]) {
+		switch {
+		case result.Err == nil:
+			succeededCount.Add(1)
+		case errors.Is(result.Err, provider.ErrEgressBlocked), errors.Is(result.Err, errDashboardQuotaSkipped):
+			skippedCount.Add(1)
+		default:
+			failedCount.Add(1)
+		}
+		progressMu.Lock()
+		completed++
+		if progress != nil && progressErr == nil {
+			if notifyErr := progress(completed, len(ids)); notifyErr != nil {
+				progressErr = notifyErr
+				cancel()
+			}
+		}
+		progressMu.Unlock()
+	})
+	succeeded, failed, skipped := int(succeededCount.Load()), int(failedCount.Load()), int(skippedCount.Load())
+	if batchErr != nil && progressErr == nil && ctx.Err() != nil {
+		batchErr = ctx.Err()
+	} else if progressErr != nil {
+		batchErr = errors.Join(batchErr, progressErr)
+	}
+	snapshot := s.syncPool.Snapshot()
+	s.logger.Info("account_bulk_completed", "operation", operation, "total", summary.Total, "submitted", summary.Submitted, "succeeded", succeeded, "failed", failed, "skipped", skipped, "panicked", summary.Panicked, "duration_ms", summary.Duration.Milliseconds(), "canceled", summary.Canceled, "pool_limit", snapshot.Limit, "pool_active", snapshot.Active, "pool_queued", snapshot.Queued, "pool_peak", snapshot.Peak, "error", batchErr)
+	if batchErr != nil {
+		return 0, 0, 0, batchErr
+	}
+	return succeeded, failed, skipped, nil
+}
+
+func (s *Service) RefreshDashboardQuotas(ctx context.Context, value accountdomain.Provider, ids []uint64, all bool, onlyUnsynced bool, progress BatchProgressObserver) (int, int, int, error) {
 	var err error
 	if all {
 		ids, err = s.accounts.ListEnabledAccountIDs(ctx, value, false)
@@ -189,13 +253,13 @@ func (s *Service) RefreshDashboardQuotas(ctx context.Context, value accountdomai
 		ids, err = normalizeBatchIDs(ids)
 	}
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 	if onlyUnsynced {
 		ids, err = s.filterUnsyncedDashboardQuotaIDs(ctx, value, ids, all, s.now())
 		if err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
 	}
-	return s.runAccountBatch(ctx, "dashboard_quota_sync", ids, s.syncPool, progress, s.RefreshDashboardQuota)
+	return s.runDashboardQuotaBatch(ctx, "dashboard_quota_sync", value, ids, progress)
 }

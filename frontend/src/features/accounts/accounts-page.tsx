@@ -555,7 +555,8 @@ export function AccountsPage() {
     },
     onSuccess: (result, input) => {
       setSyncAllOpen(false);
-      if (input.onlyUnsynced && result.succeeded === 0 && result.failed === 0) toast.success(t("dashboardQuota.nothingToSync"));
+      if (input.onlyUnsynced && result.succeeded === 0 && result.failed === 0 && result.skipped === 0) toast.success(t("dashboardQuota.nothingToSync"));
+      else if (result.skipped > 0) toast.success(t("dashboardQuota.completedWithSkipped", result));
       else toast.success(t("accounts.allBillingRefreshed", result));
     },
     onError: (error) => { if (!isAbortError(error)) showError(error); },
@@ -735,7 +736,8 @@ export function AccountsPage() {
     onSuccess: (result, onlyUnsynced) => {
       clearSelection();
       setBatchQuotaTaskOpen(false);
-      if (onlyUnsynced && result.succeeded === 0 && result.failed === 0) toast.success(t("dashboardQuota.nothingToSync"));
+      if (onlyUnsynced && result.succeeded === 0 && result.failed === 0 && result.skipped === 0) toast.success(t("dashboardQuota.nothingToSync"));
+      else if (result.skipped > 0) toast.success(t("dashboardQuota.completedWithSkipped", result));
       else toast.success(t("accounts.batchBillingRefreshed", result));
     },
     onError: showError,

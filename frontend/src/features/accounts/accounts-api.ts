@@ -334,6 +334,7 @@ export function enableWebAccountNSFW(id: string): Promise<{ completed: boolean }
 }
 
 export type AccountBatchResultDTO = { succeeded: number; failed: number };
+export type AccountDashboardQuotaSyncResultDTO = AccountBatchResultDTO & { skipped: number };
 export type AccountTokenRefreshResultDTO = AccountBatchResultDTO & { skipped: number };
 
 /** 管理端 Grok Build 检测的单账号增量结果（SSE event: item）。 */
@@ -463,9 +464,9 @@ async function runAccountTask<T>(path: string, body: BodyInit | object | undefin
   return result;
 }
 
-export function refreshDashboardQuotas(provider: AccountProvider, ids?: string[], onProgress?: (value: AccountTaskProgressDTO) => void, signal?: AbortSignal, onlyUnsynced = false): Promise<AccountBatchResultDTO> {
+export function refreshDashboardQuotas(provider: AccountProvider, ids?: string[], onProgress?: (value: AccountTaskProgressDTO) => void, signal?: AbortSignal, onlyUnsynced = false): Promise<AccountDashboardQuotaSyncResultDTO> {
   const input = ids ? { provider, ids, onlyUnsynced } : { provider, all: true, onlyUnsynced };
-  return runAccountTask("/api/admin/v1/accounts/dashboard/refresh-quotas", input, ["succeeded", "failed"], { onProgress, signal });
+  return runAccountTask("/api/admin/v1/accounts/dashboard/refresh-quotas", input, ["succeeded", "failed", "skipped"], { onProgress, signal });
 }
 
 export type DetectBuildAccountsInput =

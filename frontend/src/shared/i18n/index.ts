@@ -47,6 +47,7 @@ const resources = {
         onlyUnsyncedDescription: "跳过已有可用 Dashboard 额度快照的账号，只同步待同步或已过期的账号。",
         syncSelectedTitle: "同步所选 {{count}} 个账号的 Dashboard 额度？",
         nothingToSync: "没有需要同步的账号",
+        completedWithSkipped: "同步完成：成功 {{succeeded}}，失败 {{failed}}，跳过 {{skipped}}（出口被拦截，剩余账号已跳过，请稍后重试）",
       },
       accountBulk: {
         convertAllToBuild: "转换为 Build",
@@ -1483,6 +1484,7 @@ const resources = {
         onlyUnsyncedDescription: "Skip accounts that already have an available Dashboard quota snapshot; only pending or expired accounts are synced.",
         syncSelectedTitle: "Sync Dashboard quota for {{count}} selected accounts?",
         nothingToSync: "No accounts need syncing",
+        completedWithSkipped: "Sync complete: {{succeeded}} succeeded, {{failed}} failed, {{skipped}} skipped (egress blocked; remaining accounts were skipped, retry later)",
       },
       accountBulk: {
         convertAllToBuild: "Convert to Build",

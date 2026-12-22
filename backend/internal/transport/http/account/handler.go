@@ -266,6 +266,7 @@ type accountDetectItemResponse struct {
 type accountBatchResponse struct {
 	Succeeded int `json:"succeeded"`
 	Failed    int `json:"failed"`
+	Skipped   int `json:"skipped"`
 }
 
 type accountTokenRefreshResponse struct {
@@ -1648,12 +1649,12 @@ func (h *Handler) refreshDashboardQuotas(c *gin.Context) {
 	}
 	stream := newAccountEventStream(c)
 	defer stream.Close()
-	succeeded, failed, err := h.service.RefreshDashboardQuotas(c.Request.Context(), request.Provider, ids, request.All, request.OnlyUnsynced, stream.ProgressObserver())
+	succeeded, failed, skipped, err := h.service.RefreshDashboardQuotas(c.Request.Context(), request.Provider, ids, request.All, request.OnlyUnsynced, stream.ProgressObserver())
 	if err != nil {
 		stream.WriteError("dashboardQuotaSyncFailed", "同步个人 Dashboard 额度失败")
 		return
 	}
-	_ = stream.Write("complete", accountBatchResponse{Succeeded: succeeded, Failed: failed})
+	_ = stream.Write("complete", accountBatchResponse{Succeeded: succeeded, Failed: failed, Skipped: skipped})
 }
 
 func newAccountResponse(value accountapp.View) accountResponse {

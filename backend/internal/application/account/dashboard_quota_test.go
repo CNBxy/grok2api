@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -174,8 +175,8 @@ func TestRefreshDashboardQuotasOnlyUnsyncedSkipsAvailableSnapshots(t *testing.T)
 	adapter := &dashboardQuotaReaderStub{quota: accountdomain.DashboardQuota{PlanName: "Free", BudgetCents: 100, UsedCents: 0, ResetAt: now.Add(time.Hour), SyncedAt: now}}
 	service := NewService(repo, nil, nil, nil, provider.NewRegistry(adapter), nil, memory.NewLockStore())
 
-	succeeded, failed, err := service.RefreshDashboardQuotas(ctx, accountdomain.ProviderWeb, nil, true, true, nil)
-	if err != nil || succeeded != 2 || failed != 0 {
+	succeeded, failed, skipped, err := service.RefreshDashboardQuotas(ctx, accountdomain.ProviderWeb, nil, true, true, nil)
+	if err != nil || succeeded != 2 || failed != 0 || skipped != 0 {
 		t.Fatalf("web unsynced-only refresh: succeeded=%d failed=%d err=%v", succeeded, failed, err)
 	}
 	sources := adapter.calls()
@@ -183,8 +184,8 @@ func TestRefreshDashboardQuotasOnlyUnsyncedSkipsAvailableSnapshots(t *testing.T)
 		t.Fatalf("web unsynced-only sources = %v, want only missing/expired web accounts (%d,%d)", sources, webMissing.ID, webExpired.ID)
 	}
 	beforeRepeat := len(adapter.calls())
-	succeeded, failed, err = service.RefreshDashboardQuotas(ctx, accountdomain.ProviderWeb, nil, true, true, nil)
-	if err != nil || succeeded != 0 || failed != 0 || len(adapter.calls()) != beforeRepeat {
+	succeeded, failed, skipped, err = service.RefreshDashboardQuotas(ctx, accountdomain.ProviderWeb, nil, true, true, nil)
+	if err != nil || succeeded != 0 || failed != 0 || skipped != 0 || len(adapter.calls()) != beforeRepeat {
 		t.Fatalf("repeat web unsynced-only refresh: succeeded=%d failed=%d calls=%d err=%v", succeeded, failed, len(adapter.calls()), err)
 	}
 
@@ -195,20 +196,64 @@ func TestRefreshDashboardQuotasOnlyUnsyncedSkipsAvailableSnapshots(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	succeeded, failed, err = service.RefreshDashboardQuotas(ctx, accountdomain.ProviderConsole, []uint64{consoleSynced.ID}, false, true, nil)
-	if err != nil || succeeded != 0 || failed != 0 || len(adapter.calls()) != beforeRepeat {
+	succeeded, failed, skipped, err = service.RefreshDashboardQuotas(ctx, accountdomain.ProviderConsole, []uint64{consoleSynced.ID}, false, true, nil)
+	if err != nil || succeeded != 0 || failed != 0 || skipped != 0 || len(adapter.calls()) != beforeRepeat {
 		t.Fatalf("console synced skip: succeeded=%d failed=%d calls=%d err=%v", succeeded, failed, len(adapter.calls()), err)
 	}
-	succeeded, failed, err = service.RefreshDashboardQuotas(ctx, accountdomain.ProviderConsole, []uint64{consoleMissing.ID}, false, true, nil)
-	if err != nil || succeeded != 1 || failed != 0 {
+	succeeded, failed, skipped, err = service.RefreshDashboardQuotas(ctx, accountdomain.ProviderConsole, []uint64{consoleMissing.ID}, false, true, nil)
+	if err != nil || succeeded != 1 || failed != 0 || skipped != 0 {
 		t.Fatalf("console unsynced selected refresh: succeeded=%d failed=%d err=%v", succeeded, failed, err)
 	}
 	consoleSources := adapter.calls()
 	if len(consoleSources) != beforeRepeat+1 || consoleSources[len(consoleSources)-1] != webConsoleMissing.ID {
 		t.Fatalf("console unsynced source = %v, want linked web %d", consoleSources, webConsoleMissing.ID)
 	}
-	succeeded, failed, err = service.RefreshDashboardQuotas(ctx, accountdomain.ProviderConsole, []uint64{consoleMissing.ID}, false, true, nil)
-	if err != nil || succeeded != 0 || failed != 0 || len(adapter.calls()) != beforeRepeat+1 {
+	succeeded, failed, skipped, err = service.RefreshDashboardQuotas(ctx, accountdomain.ProviderConsole, []uint64{consoleMissing.ID}, false, true, nil)
+	if err != nil || succeeded != 0 || failed != 0 || skipped != 0 || len(adapter.calls()) != beforeRepeat+1 {
 		t.Fatalf("console synced repeat skip: succeeded=%d failed=%d calls=%d err=%v", succeeded, failed, len(adapter.calls()), err)
+	}
+}
+
+func TestRefreshDashboardQuotasSkipsRemainingAfterEgressBlocked(t *testing.T) {
+	ctx := t.Context()
+	db, err := relational.OpenSQLite(ctx, filepath.Join(t.TempDir(), "dashboard-quota-egress-blocked.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InitializeSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	repo := relational.NewAccountRepository(db)
+	ids := make([]uint64, 0, 80)
+	for i := range 80 {
+		credential, _, err := repo.UpsertByIdentity(ctx, accountdomain.Credential{
+			Provider: accountdomain.ProviderWeb, AuthType: accountdomain.AuthTypeSSO,
+			Name: fmt.Sprintf("web-blocked-%d", i), SourceKey: fmt.Sprintf("blocked-%d", i),
+			UserID: fmt.Sprintf("blocked-user-%d", i), Email: fmt.Sprintf("blocked-%d@example.test", i),
+			EncryptedAccessToken: fmt.Sprintf("synthetic-blocked-%d", i), AuthStatus: accountdomain.AuthStatusActive, Enabled: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, credential.ID)
+	}
+	adapter := &dashboardQuotaReaderStub{err: provider.ErrEgressBlocked}
+	service := NewService(repo, nil, nil, nil, provider.NewRegistry(adapter), nil, memory.NewLockStore())
+	succeeded, failed, skipped, err := service.RefreshDashboardQuotas(ctx, accountdomain.ProviderWeb, ids, false, false, nil)
+	if err != nil || succeeded != 0 || failed != 0 || skipped != len(ids) {
+		t.Fatalf("egress-blocked refresh: succeeded=%d failed=%d skipped=%d err=%v", succeeded, failed, skipped, err)
+	}
+	calls := adapter.calls()
+	if len(calls) == 0 || len(calls) > 25 {
+		t.Fatalf("upstream calls after egress block = %d, want 1..25", len(calls))
+	}
+
+	adapter.mu.Lock()
+	adapter.err = provider.ErrUnauthorized
+	adapter.mu.Unlock()
+	succeeded, failed, skipped, err = service.RefreshDashboardQuotas(ctx, accountdomain.ProviderWeb, ids[:1], false, false, nil)
+	if err != nil || succeeded != 0 || failed != 1 || skipped != 0 {
+		t.Fatalf("authorization failure refresh: succeeded=%d failed=%d skipped=%d err=%v", succeeded, failed, skipped, err)
 	}
 }

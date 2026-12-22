@@ -463,8 +463,8 @@ async function runAccountTask<T>(path: string, body: BodyInit | object | undefin
   return result;
 }
 
-export function refreshDashboardQuotas(provider: AccountProvider, ids?: string[], onProgress?: (value: AccountTaskProgressDTO) => void, signal?: AbortSignal): Promise<AccountBatchResultDTO> {
-  const input = ids ? { provider, ids } : { provider, all: true };
+export function refreshDashboardQuotas(provider: AccountProvider, ids?: string[], onProgress?: (value: AccountTaskProgressDTO) => void, signal?: AbortSignal, onlyUnsynced = false): Promise<AccountBatchResultDTO> {
+  const input = ids ? { provider, ids, onlyUnsynced } : { provider, all: true, onlyUnsynced };
   return runAccountTask("/api/admin/v1/accounts/dashboard/refresh-quotas", input, ["succeeded", "failed"], { onProgress, signal });
 }
 

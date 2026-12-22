@@ -1625,9 +1625,10 @@ func (h *Handler) refreshDashboardQuota(c *gin.Context) {
 
 func (h *Handler) refreshDashboardQuotas(c *gin.Context) {
 	var request struct {
-		Provider accountdomain.Provider `json:"provider"`
-		IDs      []string               `json:"ids"`
-		All      bool                   `json:"all"`
+		Provider     accountdomain.Provider `json:"provider"`
+		IDs          []string               `json:"ids"`
+		All          bool                   `json:"all"`
+		OnlyUnsynced bool                   `json:"onlyUnsynced"`
 	}
 	if c.ShouldBindJSON(&request) != nil || !request.Provider.IsValid() || request.All == (len(request.IDs) != 0) {
 		response.Error(c, http.StatusBadRequest, "invalidRequest", "必须指定账号来源，并且选择全部或指定账号")
@@ -1647,7 +1648,7 @@ func (h *Handler) refreshDashboardQuotas(c *gin.Context) {
 	}
 	stream := newAccountEventStream(c)
 	defer stream.Close()
-	succeeded, failed, err := h.service.RefreshDashboardQuotas(c.Request.Context(), request.Provider, ids, request.All, stream.ProgressObserver())
+	succeeded, failed, err := h.service.RefreshDashboardQuotas(c.Request.Context(), request.Provider, ids, request.All, request.OnlyUnsynced, stream.ProgressObserver())
 	if err != nil {
 		stream.WriteError("dashboardQuotaSyncFailed", "同步个人 Dashboard 额度失败")
 		return

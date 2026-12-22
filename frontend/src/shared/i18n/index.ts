@@ -43,6 +43,10 @@ const resources = {
         sync: "同步 Dashboard 额度",
         syncDescription: "读取个人 Dashboard 的套餐与周额度，仅更新展示，不修改原有路由额度。",
         synced: "个人 Dashboard 额度已同步",
+        onlyUnsynced: "仅同步未同步账号",
+        onlyUnsyncedDescription: "跳过已有可用 Dashboard 额度快照的账号，只同步待同步或已过期的账号。",
+        syncSelectedTitle: "同步所选 {{count}} 个账号的 Dashboard 额度？",
+        nothingToSync: "没有需要同步的账号",
       },
       accountBulk: {
         convertAllToBuild: "转换为 Build",
@@ -1475,6 +1479,10 @@ const resources = {
         sync: "Sync Dashboard quota",
         syncDescription: "Read the personal Dashboard plan and weekly quota without changing routing limits.",
         synced: "Personal Dashboard quota synced",
+        onlyUnsynced: "Only sync unsynced accounts",
+        onlyUnsyncedDescription: "Skip accounts that already have an available Dashboard quota snapshot; only pending or expired accounts are synced.",
+        syncSelectedTitle: "Sync Dashboard quota for {{count}} selected accounts?",
+        nothingToSync: "No accounts need syncing",
       },
       accountBulk: {
         convertAllToBuild: "Convert to Build",

@@ -107,7 +107,81 @@ func (s *Service) RefreshDashboardQuota(ctx context.Context, id uint64) error {
 	return err
 }
 
-func (s *Service) RefreshDashboardQuotas(ctx context.Context, value accountdomain.Provider, ids []uint64, all bool, progress BatchProgressObserver) (int, int, error) {
+const dashboardQuotaFilterBatchSize = 200
+
+func (s *Service) unsyncedDashboardQuotaIDs(ctx context.Context, credentials []accountdomain.Credential, now time.Time) ([]uint64, error) {
+	if len(credentials) == 0 {
+		return []uint64{}, nil
+	}
+	quotas, err := s.loadDashboardQuotas(ctx, credentials)
+	if err != nil {
+		return nil, mapRepositoryError(err)
+	}
+	ids := make([]uint64, 0, len(credentials))
+	for _, credential := range credentials {
+		sourceID := dashboardQuotaSourceID(credential)
+		quota, ok := quotas[sourceID]
+		if !ok || !quota.Available(now) {
+			ids = append(ids, credential.ID)
+		}
+	}
+	return ids, nil
+}
+
+func (s *Service) filterUnsyncedDashboardQuotaIDs(ctx context.Context, value accountdomain.Provider, ids []uint64, all bool, now time.Time) ([]uint64, error) {
+	if _, ok := s.accounts.(dashboardQuotaRepository); !ok {
+		return nil, provider.ErrDashboardQuotaUnavailable
+	}
+	if all {
+		result := make([]uint64, 0, len(ids))
+		var afterID uint64
+		for {
+			credentials, _, err := s.accounts.ListProviderAccountBatch(ctx, value, afterID, dashboardQuotaFilterBatchSize)
+			if err != nil {
+				return nil, mapRepositoryError(err)
+			}
+			if len(credentials) == 0 {
+				break
+			}
+			afterID = credentials[len(credentials)-1].ID
+			eligible := make([]accountdomain.Credential, 0, len(credentials))
+			for _, credential := range credentials {
+				if credential.Enabled && credential.AuthStatus == accountdomain.AuthStatusActive {
+					eligible = append(eligible, credential)
+				}
+			}
+			missing, err := s.unsyncedDashboardQuotaIDs(ctx, eligible, now)
+			if err != nil {
+				return nil, err
+			}
+			result = append(result, missing...)
+			if len(credentials) < dashboardQuotaFilterBatchSize {
+				break
+			}
+		}
+		return result, nil
+	}
+	credentials := make([]accountdomain.Credential, 0, len(ids))
+	for _, id := range ids {
+		credential, err := s.accounts.Get(ctx, id)
+		if err != nil {
+			return nil, mapRepositoryError(err)
+		}
+		credentials = append(credentials, credential)
+	}
+	result := make([]uint64, 0, len(credentials))
+	for start := 0; start < len(credentials); start += dashboardQuotaFilterBatchSize {
+		end := min(start+dashboardQuotaFilterBatchSize, len(credentials))
+		missing, err := s.unsyncedDashboardQuotaIDs(ctx, credentials[start:end], now)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, missing...)
+	}
+	return result, nil
+}
+
+func (s *Service) RefreshDashboardQuotas(ctx context.Context, value accountdomain.Provider, ids []uint64, all bool, onlyUnsynced bool, progress BatchProgressObserver) (int, int, error) {
 	var err error
 	if all {
 		ids, err = s.accounts.ListEnabledAccountIDs(ctx, value, false)
@@ -116,6 +190,12 @@ func (s *Service) RefreshDashboardQuotas(ctx context.Context, value accountdomai
 	}
 	if err != nil {
 		return 0, 0, err
+	}
+	if onlyUnsynced {
+		ids, err = s.filterUnsyncedDashboardQuotaIDs(ctx, value, ids, all, s.now())
+		if err != nil {
+			return 0, 0, err
+		}
 	}
 	return s.runAccountBatch(ctx, "dashboard_quota_sync", ids, s.syncPool, progress, s.RefreshDashboardQuota)
 }

@@ -127,7 +127,22 @@ func (a *Adapter) fetchConsoleUsage(ctx context.Context, credential account.Cred
 		}
 		switch {
 		case status >= 200 && status < 300:
-			return parseConsoleUsageStatus(data)
+			usage, parseErr := parseConsoleUsageStatus(data)
+			if parseErr == nil {
+				return usage, nil
+			}
+			if consoleUsageAvailability(data) == "missing_team_id" {
+				usage, teamErr := a.fetchTeamConsoleUsage(ctx, ssoToken, session, lease, time.Now().UTC())
+				if teamErr == nil {
+					return usage, nil
+				}
+				if errors.Is(teamErr, provider.ErrUnauthorized) && cached {
+					cached = false
+					continue
+				}
+				return consoleUsageStatus{}, teamErr
+			}
+			return consoleUsageStatus{}, parseErr
 		case status == http.StatusUnauthorized && cached:
 			cached = false
 			continue
@@ -427,6 +442,16 @@ func (a *Adapter) sessionOrigin() string {
 		origin = "https://grok.com"
 	}
 	return origin
+}
+
+func consoleUsageAvailability(data []byte) string {
+	var payload struct {
+		Availability string `json:"availability"`
+	}
+	if json.Unmarshal(data, &payload) != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.Availability)
 }
 
 func parseConsoleUsageStatus(data []byte) (consoleUsageStatus, error) {

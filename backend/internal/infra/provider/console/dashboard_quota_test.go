@@ -1,11 +1,14 @@
 package console
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,5 +69,140 @@ func TestParseDashboardQuotaDistinguishesMissingUsageFromZero(t *testing.T) {
 	quota, err := parseDashboardQuota([]byte(`{"weeklyIncludedUsage":{"budgetCents":100,"usedCents":0,"resetsAt":"2026-12-16T00:00:00Z"}}`), "Free", now)
 	if err != nil || quota.UsedCents != 0 {
 		t.Fatalf("explicit zero: quota=%+v err=%v", quota, err)
+	}
+}
+
+type teamDashboardStub struct {
+	*dashboardStub
+	resetAt         string
+	billingCycleEnd string
+	merged          bool
+	stripeCalls     atomic.Int32
+	periodCalls     atomic.Int32
+	spendCalls      atomic.Int32
+}
+
+func (s *teamDashboardStub) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+	switch request.URL.Path {
+	case workosPlanInfoPath:
+		if request.Method != http.MethodPost {
+			s.t.Errorf("plan-info method = %s", request.Method)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(writer, `{"planInfo":{"planName":"Free","price":"Free","billingCycleEnd":%q},"cloudAgentPlanRestriction":"CLOUD_AGENT_PLAN_RESTRICTION_TEAM_SEAT"}`, s.billingCycleEnd)
+	case workosStripePath:
+		s.stripeCalls.Add(1)
+		if request.Method != http.MethodGet {
+			s.t.Errorf("stripe method = %s", request.Method)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(writer, `{"membershipType":"enterprise","isTeamMember":true,"teamId":154282445,"planAccess":{"target":"team","isMerged":%t}}`, s.merged)
+	case workosCurrentPeriodUsagePath:
+		s.periodCalls.Add(1)
+		if request.Method != http.MethodPost {
+			s.t.Errorf("period method = %s", request.Method)
+		}
+		var payload struct {
+			TeamID             int64 `json:"teamId"`
+			IncludePooledUsage bool  `json:"includePooledUsage"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil || payload.TeamID != 154282445 || !payload.IncludePooledUsage {
+			s.t.Errorf("period payload = %+v, err = %v", payload, err)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(writer, `{"billingCycleStart":"1796083200000","billingCycleEnd":%q,"planUsage":{"remaining":73,"limit":100,"totalPercentUsed":27},"enabled":true}`, s.billingCycleEnd)
+	case workosTeamSpendPath:
+		s.spendCalls.Add(1)
+		if request.Method != http.MethodPost {
+			s.t.Errorf("team spend method = %s", request.Method)
+		}
+		var payload struct {
+			TeamID int64 `json:"teamId"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil || payload.TeamID != 154282445 {
+			s.t.Errorf("team spend payload = %+v, err = %v", payload, err)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(writer, `{"includedUsageResetsAt":%q,"mergedSeatRail":true,"unifiedIncludedUsage":true}`, s.resetAt)
+	case "/dashboard/api/dashboard/v2/usage-status":
+		s.usageCalls.Add(1)
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(writer, `{"availability":"missing_team_id"}`)
+	default:
+		s.dashboardStub.ServeHTTP(writer, request)
+	}
+}
+
+func TestReadDashboardQuotaSupportsMergedTeamAccount(t *testing.T) {
+	reset := time.Now().UTC().Add(7 * 24 * time.Hour).Truncate(time.Millisecond)
+	billingEnd := time.Now().UTC().Add(10 * 24 * time.Hour).Truncate(time.Second)
+	stub := &teamDashboardStub{
+		dashboardStub:   &dashboardStub{t: t},
+		resetAt:         strconv.FormatInt(reset.UnixMilli(), 10),
+		billingCycleEnd: strconv.FormatInt(billingEnd.UnixMilli(), 10),
+		merged:          true,
+	}
+	server := httptest.NewServer(stub)
+	defer server.Close()
+	adapter, credential := newConsoleTestAdapter(t, server.URL)
+	adapter.UpdateConfig(Config{BaseURL: server.URL, SessionBaseURL: server.URL, TimeoutSeconds: 5})
+	quota, err := adapter.ReadDashboardQuota(t.Context(), credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if quota.PlanName != "Free" || quota.UsedCents != 27 || quota.BudgetCents != 100 || !quota.ResetAt.Equal(reset) || !quota.Available(time.Now()) {
+		t.Fatalf("quota = %+v", quota)
+	}
+	if stub.logins.Load() != 1 || stub.stripeCalls.Load() != 1 || stub.periodCalls.Load() != 1 || stub.spendCalls.Load() != 1 || stub.usageCalls.Load() != 0 {
+		t.Fatalf("calls: login=%d stripe=%d period=%d spend=%d usage=%d", stub.logins.Load(), stub.stripeCalls.Load(), stub.periodCalls.Load(), stub.spendCalls.Load(), stub.usageCalls.Load())
+	}
+}
+
+func TestSyncQuotaSupportsMergedTeamAccount(t *testing.T) {
+	reset := time.Now().UTC().Add(7 * 24 * time.Hour).Truncate(time.Millisecond)
+	billingEnd := time.Now().UTC().Add(10 * 24 * time.Hour).Truncate(time.Second)
+	stub := &teamDashboardStub{
+		dashboardStub:   &dashboardStub{t: t},
+		resetAt:         strconv.FormatInt(reset.UnixMilli(), 10),
+		billingCycleEnd: strconv.FormatInt(billingEnd.UnixMilli(), 10),
+		merged:          true,
+	}
+	server := httptest.NewServer(stub)
+	defer server.Close()
+	adapter, credential := newConsoleTestAdapter(t, server.URL)
+	adapter.UpdateConfig(Config{BaseURL: server.URL, SessionBaseURL: server.URL, TimeoutSeconds: 5})
+	snapshot, err := adapter.SyncQuota(t.Context(), credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Windows) != 3 {
+		t.Fatalf("windows = %+v", snapshot.Windows)
+	}
+	for _, window := range snapshot.Windows {
+		if window.Remaining != 73 || window.Total != 100 || window.ResetAt == nil || !window.ResetAt.Equal(reset) {
+			t.Fatalf("window = %+v", window)
+		}
+	}
+	if stub.usageCalls.Load() != 1 || stub.stripeCalls.Load() != 1 || stub.periodCalls.Load() != 1 || stub.spendCalls.Load() != 1 {
+		t.Fatalf("calls: usage=%d stripe=%d period=%d spend=%d", stub.usageCalls.Load(), stub.stripeCalls.Load(), stub.periodCalls.Load(), stub.spendCalls.Load())
+	}
+}
+
+func TestReadDashboardQuotaRejectsUnmergedTeamAccount(t *testing.T) {
+	stub := &teamDashboardStub{
+		dashboardStub:   &dashboardStub{t: t},
+		resetAt:         "1798514909539",
+		billingCycleEnd: "1798761600000",
+		merged:          false,
+	}
+	server := httptest.NewServer(stub)
+	defer server.Close()
+	adapter, credential := newConsoleTestAdapter(t, server.URL)
+	adapter.UpdateConfig(Config{BaseURL: server.URL, SessionBaseURL: server.URL, TimeoutSeconds: 5})
+	if _, err := adapter.ReadDashboardQuota(t.Context(), credential); !errors.Is(err, provider.ErrDashboardQuotaUnavailable) {
+		t.Fatalf("err = %v, want ErrDashboardQuotaUnavailable", err)
+	}
+	if stub.stripeCalls.Load() != 1 || stub.periodCalls.Load() != 0 || stub.spendCalls.Load() != 0 {
+		t.Fatalf("calls: stripe=%d period=%d spend=%d", stub.stripeCalls.Load(), stub.periodCalls.Load(), stub.spendCalls.Load())
 	}
 }
